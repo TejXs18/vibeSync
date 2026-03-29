@@ -1,0 +1,12 @@
+# Ignore Node Modules
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Ignore Environment Files
+.env
+client/.env
+server/.env
+
+# Ignore build output
+client/dist/
