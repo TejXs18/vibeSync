@@ -8,13 +8,16 @@ const SearchBar = ({ roomId }) => {
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  const handleSearch = async (e) => {
+const handleSearch = async (e) => {
     e.preventDefault();
     if (!query.trim()) return;
     
     setLoading(true);
     try {
-      const res = await fetch(`http://localhost:5000/api/search?q=${encodeURIComponent(query)}`);
+      const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      
+      const res = await fetch(`${BACKEND_URL}/api/search?q=${query}`);
+      
       const data = await res.json();
       setResults(data);
     } catch (err) {
