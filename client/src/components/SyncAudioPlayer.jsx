@@ -14,9 +14,10 @@ const SyncAudioPlayer = ({ currentSong, roomId }) => {
   const [isReady, setIsReady] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [queue, setQueue] = useState([]);
+  
+  // NEW FIX: Memory to remember if they already granted autoplay permission!
+  const [hasJoinedSession, setHasJoinedSession] = useState(false);
 
-  // Memory reference to stop the player from accidentally resetting
-  const lastVideoIdRef = useRef(null); 
 
   const audioUrl = currentSong?.songUrl || null;
 
@@ -29,48 +30,67 @@ const SyncAudioPlayer = ({ currentSong, roomId }) => {
   };
   const videoId = extractVideoId(audioUrl);
 
-  const onPlayerReady = (event) => {
+const onPlayerReady = (event) => {
     const ytPlayer = event.target;
     setPlayer(ytPlayer);
     setDuration(ytPlayer.getDuration());
     setIsReady(true);
 
-    // Show the green overlay for late joiners
     if (audioUrl) {
-      lastVideoIdRef.current = videoId; 
-      setShowSyncOverlay(true);
+      if (!hasJoinedSession) {
+        // First time in the room: show the Join button
+        setShowSyncOverlay(true);
+      } else {
+        // Already in the room (Queue Transition): Auto-play immediately!
+        ytPlayer.seekTo(0, true);
+        ytPlayer.playVideo();
+        setIsPlaying(true);
+      }
     }
   };
 
-  // --- AUTO-PLAY NEW SONGS ---
-  // If we are already in the room and someone picks a new song, auto-play it smoothly!
-  useEffect(() => {
-    if (isReady && player && videoId) {
-      if (videoId !== lastVideoIdRef.current) {
-        lastVideoIdRef.current = videoId; 
-        if (!showSyncOverlay) {
-          player.seekTo(0, true);
-          player.playVideo();
-          setIsPlaying(true);
-        }
-      }
-    }
-  }, [videoId, isReady, player, showSyncOverlay]);
+  // // --- AUTO-PLAY NEW SONGS (Queue Transition) ---
+  // useEffect(() => {
+  //   if (isReady && player && videoId) {
+  //     if (videoId !== lastVideoIdRef.current) {
+  //       lastVideoIdRef.current = videoId; 
+        
+  //       // If they already clicked "Join Stream" earlier, the browser allows auto-play!
+  //       if (hasJoinedSession) {
+  //         setTimeout(() => {
+  //           try {
+  //             if (player && typeof player.playVideo === 'function') {
+  //               player.seekTo(0, true);
+  //               player.playVideo();
+  //               setIsPlaying(true);
+  //             }
+  //           } catch (err) {
+  //             console.error("YouTube Player transition safely caught:", err);
+  //           }
+  //         }, 500); 
+  //       } else {
+  //         // If they haven't joined yet, show the button
+  //         setShowSyncOverlay(true);
+  //       }
+  //     }
+  //   }
+  // }, [videoId, isReady, player, hasJoinedSession]); // Added hasJoinedSession to dependencies
 
   // --- LATE JOINER SYNC ---
   const handleJoinStream = () => {
     if (!player || !currentSong) return;
     setIsSyncing(true);
     
-    // Calculate the target time based on the server's stopwatch
+    // They clicked the button! Remember this forever.
+    setHasJoinedSession(true);
+    setShowSyncOverlay(false);
+    
     let targetTime = currentSong.time || 0;
     if (currentSong.isPlaying && currentSong.updatedAt) {
       const secondsPassed = (Date.now() - currentSong.updatedAt) / 1000;
       targetTime += secondsPassed;
     }
     
-    // Hide overlay and jump to the time
-    setShowSyncOverlay(false);
     player.seekTo(targetTime, true);
     player.playVideo();
     
@@ -92,40 +112,45 @@ const SyncAudioPlayer = ({ currentSong, roomId }) => {
     return () => clearInterval(interval);
   }, [isPlaying, player, currentTime]);
 
-  // --- SOCKET LISTENERS ---
+  // ISOLATED QUEUE LISTENER
   useEffect(() => {
     if (!socket) return;
+    const handleQueueUpdate = (updatedQueue) => setQueue(updatedQueue);
+    socket.on('queue_updated', handleQueueUpdate);
+    return () => socket.off('queue_updated', handleQueueUpdate);
+  }, [socket]);
 
-    socket.on('queue_updated', (updatedQueue) => setQueue(updatedQueue));
-    
-    if (player && isReady) {
-      socket.on('receive_play', (time) => {
-        if (typeof time === 'number') player.seekTo(time, true);
-        player.playVideo();
-        setIsPlaying(true);
-      });
-      socket.on('receive_pause', () => { 
-        player.pauseVideo(); 
-        setIsPlaying(false); 
-      });
-      socket.on('receive_seek', (time) => { 
-        player.seekTo(time, true); 
-        setCurrentTime(time); 
-      });
-    }
+  // ISOLATED PLAYER LISTENERS
+  useEffect(() => {
+    if (!socket || !player || !isReady) return;
+
+    const handlePlay = (time) => {
+      if (typeof time === 'number') player.seekTo(time, true);
+      player.playVideo();
+      setIsPlaying(true);
+    };
+    const handlePause = () => { player.pauseVideo(); setIsPlaying(false); };
+    const handleSeek = (time) => { player.seekTo(time, true); setCurrentTime(time); };
+
+    socket.on('receive_play', handlePlay);
+    socket.on('receive_pause', handlePause);
+    socket.on('receive_seek', handleSeek);
 
     return () => {
-      socket.off('queue_updated');
-      socket.off('receive_play');
-      socket.off('receive_pause');
-      socket.off('receive_seek');
+      socket.off('receive_play', handlePlay);
+      socket.off('receive_pause', handlePause);
+      socket.off('receive_seek', handleSeek);
     };
   }, [socket, player, isReady]);
 
   // --- MASTER CONTROLS ---
-  // Clicking these forces the entire room to snap to YOUR exact time
   const handlePlayPause = async () => {
     if (!player || !isReady) return;
+    
+    // If the host clicks Play, that also counts as an interaction!
+    setHasJoinedSession(true);
+    setShowSyncOverlay(false);
+
     if (isPlaying) {
       player.pauseVideo();
       socket.emit('send_pause', roomId);
@@ -153,15 +178,13 @@ const SyncAudioPlayer = ({ currentSong, roomId }) => {
 
   const formatTime = (s) => isNaN(s) ? '0:00' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
   
-  // Player options
   const opts = { height: '0', width: '0', playerVars: { autoplay: 0, controls: 0, disablekb: 1 } };
 
   return (
-    <div className="w-full bg-gray-800 p-6 rounded-xl border border-gray-700 relative shadow-2xl">
+    <div className="w-full max-w-md mx-auto bg-gray-800 p-4 md:p-6 rounded-xl border border-gray-700 relative shadow-2xl">
       {videoId && (
-        <div className="hidden">
-          {/* I REMOVED THE GLITCHY onPlay PROP FROM HERE */}
-          <YouTube videoId={videoId} opts={opts} onReady={onPlayerReady} onEnd={handleSongEnd} />
+        <div className="absolute opacity-0 pointer-events-none w-0 h-0 overflow-hidden -z-50">
+          <YouTube key={videoId} videoId={videoId || ""} opts={opts} onReady={onPlayerReady} onEnd={handleSongEnd} />
         </div>
       )}
 
@@ -175,6 +198,7 @@ const SyncAudioPlayer = ({ currentSong, roomId }) => {
       )}
 
       {isPlaying && <div className="absolute top-0 left-0 w-full h-full bg-green-500/5 blur-3xl rounded-xl pointer-events-none transition-opacity duration-1000"></div>}
+      
       <div className="flex justify-center mb-2 relative z-10">
         <MusicVisualizer isPlaying={isPlaying} />
       </div>
@@ -194,7 +218,7 @@ const SyncAudioPlayer = ({ currentSong, roomId }) => {
       </div>
 
       {queue.length > 0 && (
-        <div className="mt-8 pt-6 border-t border-gray-700 relative z-10">
+        <div className="mt-8 pt-6 border-t border-gray-700 relative z-10 animate-fadeIn">
           <h3 className="text-sm font-bold text-gray-400 mb-4 tracking-wider flex items-center justify-between">
             <span>UPCOMING IN QUEUE</span>
             <span className="bg-gray-700 text-white px-2 py-1 rounded-full text-xs">{queue.length}</span>

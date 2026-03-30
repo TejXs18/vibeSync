@@ -1,4 +1,3 @@
-// server/index.js
 const express = require('express');
 const http = require('http');
 const path = require('path');
@@ -29,13 +28,15 @@ const roomQueues = {};
 const roomPasswords = {};
 const currentSongs = {}; 
 const roomMessages = {}; 
+
 /* ================= API ================= */
 app.get('/api/search', async (req, res) => {
   try {
     const q = req.query.q;
     if (!q) return res.status(400).json({ error: 'Query required' });
     const r = await ytSearch(q);
-    const results = r.videos.slice(0, 5).map(v => ({
+    // Increased to 10 results for better scrolling
+    const results = r.videos.slice(0, 10).map(v => ({
       videoId: v.videoId, title: v.title, thumbnail: v.thumbnail, url: v.url, duration: v.timestamp
     }));
     res.json(results);
@@ -56,6 +57,7 @@ app.get('/api/rooms', (req, res) => {
 /* ================= SOCKET HANDLING ================= */
 io.on('connection', socket => {
 
+  // 1. JOIN ROOM (With Passwords!)
   socket.on('join_room', ({ roomId, password }, cb) => {
     if (!roomPasswords[roomId]) {
       roomPasswords[roomId] = password || ""; 
@@ -66,24 +68,50 @@ io.on('connection', socket => {
     socket.join(roomId);
     cb({ success: true });
     
-    socket.emit('queue_updated', roomQueues[roomId]);
+    // Sync the new user immediately!
+    socket.emit('queue_updated', roomQueues[roomId] || []);
     if (currentSongs[roomId]) {
         socket.emit('receive_song', currentSongs[roomId]);
     }
   });
 
+  // 2. PLAY NOW (From SearchBar)
   socket.on('select_song', (data) => {
-    const songState = { ...data, time: 0, updatedAt: Date.now(), isPlaying: true };
+    const songState = { 
+      roomId: data.roomId,
+      songUrl: data.songUrl || data.url, 
+      songTitle: data.songTitle || data.title, 
+      thumbnail: data.thumbnail, 
+      time: 0, 
+      updatedAt: Date.now(), 
+      isPlaying: true 
+    };
     currentSongs[data.roomId] = songState;
     io.to(data.roomId).emit('receive_song', songState);
   });
 
+  // 3. ADD TO QUEUE (NEW! Matches the new SearchBar)
+  socket.on('add_to_queue', (data) => {
+    const { roomId, video } = data;
+    if (!roomQueues[roomId]) roomQueues[roomId] = [];
+    
+    roomQueues[roomId].push(video);
+    // Tell everyone in the room to update their queue UI
+    io.to(roomId).emit('queue_updated', roomQueues[roomId]);
+  });
+
+  // 4. AUTO-PLAY NEXT SONG
   socket.on('play_next', (roomId) => {
     if (roomQueues[roomId] && roomQueues[roomId].length > 0) {
       const next = roomQueues[roomId].shift();
       const songState = { 
-        roomId, songUrl: next.url, songTitle: next.title, thumbnail: next.thumbnail, 
-        time: 0, updatedAt: Date.now(), isPlaying: true 
+        roomId, 
+        songUrl: next.url, 
+        songTitle: next.title, 
+        thumbnail: next.thumbnail, 
+        time: 0, 
+        updatedAt: Date.now(), 
+        isPlaying: true 
       };
       currentSongs[roomId] = songState; 
       io.to(roomId).emit('receive_song', songState);
@@ -91,6 +119,7 @@ io.on('connection', socket => {
     }
   });
 
+  // 5. VIDEO SYNC CONTROLS
   socket.on('send_play', ({ roomId, time }) => {
     if (currentSongs[roomId]) {
       currentSongs[roomId].time = time;
@@ -112,7 +141,8 @@ io.on('connection', socket => {
     if (currentSongs[roomId]) currentSongs[roomId].isPlaying = false;
     socket.to(roomId).emit('receive_pause');
   });
-  // --- CHAT LOGIC ---
+
+  // 6. CHAT LOGIC
   socket.on('get_chat_history', (roomId, cb) => {
     cb(roomMessages[roomId] || []);
   });
@@ -130,12 +160,15 @@ io.on('connection', socket => {
     roomMessages[roomId].push(msg);
     
     if (roomMessages[roomId].length > 50) {
-      roomMessages[roomId].shift();
+      roomMessages[roomId].shift(); // Keep only last 50 messages
     }
     
     io.to(roomId).emit('receive_message', msg);
   });
-  socket.on('disconnect', () => {});
+
+  socket.on('disconnect', () => {
+    // Standard disconnect logic
+  });
 });
 
 const PORT = process.env.PORT || 5000;

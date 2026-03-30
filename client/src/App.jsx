@@ -68,12 +68,12 @@ const App = () => {
     });
     
     return () => socket.off('receive_song');
-  }, [socket]); // Removed 'joined' so it never misses a message
+  }, [socket]); 
 
   if (!joined) {
     return (
       <div className="min-h-screen bg-gray-900 flex items-center justify-center p-4 font-sans text-white">
-        <div className="max-w-5xl w-full grid grid-cols-1 md:grid-cols-2 gap-8">
+        <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6 md:gap-8">
           <form onSubmit={handleJoin} className="bg-gray-800 p-8 rounded-2xl border border-gray-700 shadow-2xl">
             <h1 className="text-4xl font-black mb-2">Vibe<span className="text-green-500">Sync</span></h1>
             <p className="text-gray-400 mb-6">Create or join a secure room.</p>
