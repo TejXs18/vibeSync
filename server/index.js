@@ -57,6 +57,21 @@ app.get('/api/rooms', (req, res) => {
 /* ================= SOCKET HANDLING ================= */
 io.on('connection', socket => {
 
+  // Helper to emit user count for a room
+  const updateRoomUserCount = (roomId) => {
+    const clients = io.sockets.adapter.rooms.get(roomId);
+    const count = clients ? clients.size : 0;
+    io.to(roomId).emit('user_count_updated', count);
+    
+    // Clean up empty room state if everyone left
+    if (count === 0) {
+      delete roomPasswords[roomId];
+      delete roomQueues[roomId];
+      delete currentSongs[roomId];
+      delete roomMessages[roomId];
+    }
+  };
+
   // 1. JOIN ROOM (With Passwords!)
   socket.on('join_room', ({ roomId, password }, cb) => {
     if (!roomPasswords[roomId]) {
@@ -68,11 +83,20 @@ io.on('connection', socket => {
     socket.join(roomId);
     cb({ success: true });
     
+    // Notify room of user count
+    updateRoomUserCount(roomId);
+    
     // Sync the new user immediately!
     socket.emit('queue_updated', roomQueues[roomId] || []);
     if (currentSongs[roomId]) {
-        socket.emit('receive_song', currentSongs[roomId]);
+      socket.emit('receive_song', currentSongs[roomId]);
     }
+  });
+
+  // 1b. LEAVE ROOM
+  socket.on('leave_room', (roomId) => {
+    socket.leave(roomId);
+    updateRoomUserCount(roomId);
   });
 
   // 2. PLAY NOW (From SearchBar)
@@ -100,8 +124,16 @@ io.on('connection', socket => {
     io.to(roomId).emit('queue_updated', roomQueues[roomId]);
   });
 
-  // 4. AUTO-PLAY NEXT SONG
-  socket.on('play_next', (roomId) => {
+  // 3b. REMOVE FROM QUEUE
+  socket.on('remove_from_queue', ({ roomId, index }) => {
+    if (roomQueues[roomId] && index >= 0 && index < roomQueues[roomId].length) {
+      roomQueues[roomId].splice(index, 1);
+      io.to(roomId).emit('queue_updated', roomQueues[roomId]);
+    }
+  });
+
+  // 4. AUTO-PLAY NEXT SONG / SKIP SONG
+  const playNextSong = (roomId) => {
     if (roomQueues[roomId] && roomQueues[roomId].length > 0) {
       const next = roomQueues[roomId].shift();
       const songState = { 
@@ -116,7 +148,18 @@ io.on('connection', socket => {
       currentSongs[roomId] = songState; 
       io.to(roomId).emit('receive_song', songState);
       io.to(roomId).emit('queue_updated', roomQueues[roomId]);
+    } else {
+      delete currentSongs[roomId];
+      io.to(roomId).emit('receive_song', null);
     }
+  };
+
+  socket.on('play_next', (roomId) => {
+    playNextSong(roomId);
+  });
+
+  socket.on('skip_song', (roomId) => {
+    playNextSong(roomId);
   });
 
   // 5. VIDEO SYNC CONTROLS
@@ -144,7 +187,9 @@ io.on('connection', socket => {
 
   // 6. CHAT LOGIC
   socket.on('get_chat_history', (roomId, cb) => {
-    cb(roomMessages[roomId] || []);
+    if (typeof cb === 'function') {
+      cb(roomMessages[roomId] || []);
+    }
   });
 
   socket.on('send_message', ({ roomId, username, text }) => {
@@ -166,8 +211,17 @@ io.on('connection', socket => {
     io.to(roomId).emit('receive_message', msg);
   });
 
+  socket.on('disconnecting', () => {
+    for (const roomId of socket.rooms) {
+      if (roomId !== socket.id) {
+        // Schedule update after socket finishes leaving
+        setTimeout(() => updateRoomUserCount(roomId), 100);
+      }
+    }
+  });
+
   socket.on('disconnect', () => {
-    // Standard disconnect logic
+    // Disconnect cleanup completed
   });
 });
 

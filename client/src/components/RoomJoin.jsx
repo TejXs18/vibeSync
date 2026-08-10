@@ -1,6 +1,6 @@
 // client/src/components/RoomJoin.jsx
 import React, { useState, useContext } from 'react';
-import { SocketContext } from '../context/SocketContext';
+import { SocketContext } from '../context/socket';
 
 const RoomJoin = ({ onJoin }) => {
   const socket = useContext(SocketContext);

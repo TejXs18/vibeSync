@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
-import { SocketContext } from '../context/SocketContext';
+import { SocketContext } from '../context/socket';
 
 const ChatBox = ({ roomId, username }) => {
   const socket = useContext(SocketContext);
